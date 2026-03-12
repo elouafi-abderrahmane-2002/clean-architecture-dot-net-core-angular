@@ -1,52 +1,230 @@
-# LinkitAir - Clean architecture with ASP.NET Core and Angular
+# 🧱 Clean Architecture — ASP.NET Core + Angular
 
-A modular, loosely-coupled web application, following the SOLID principles, built using ASP.NET Core 2.1 & Angular 5. It demonstrates the "Clean architecture".
+La Clean Architecture de Robert C. Martin répond à une question simple :
+comment organiser le code pour que les décisions de business ne dépendent
+pas des détails techniques (base de données, framework, UI) ? Ce projet
+l'applique sur un stack ASP.NET Core (backend) + Angular (frontend),
+avec des tests unitaires qui prouvent que le découplage fonctionne réellement.
 
-The motivation for choosing the Clean architecture is that I believe it is one of the best approaches to designing web applications today. It directly addresses and solves the main problem with the traditional "N-layer" architecture which was so dominant in the past years(most of the .NET projects I've witnessed have been built using this approach). The problem with the N-layer approach is that compile-time dependencies run vertically from the top layer to the bottom layer. That means that the UI layer directly depends on the BLL(Business Logic Layer), which in turn directly depends on the DAL(Data Access Layer).
+---
 
-This means that the main application logic(which is contained in the BLL) will always depend on the existence of a database, which makes testing extremely hard. One approach often used to approach this problem is using Dependency Injection together with some Mocking functionality(they often go together with a Unit Testing Framework). 
+## Principe : la règle de dépendance
 
-This approach is perfectly fine for dealing with this issue, because using Dependency Injection actually inverts the responsibility of handling dependency - instead of having an object construct its needed dependencies itself, we are shifting that responsibility to another "object"(most often a DI framework) and we're providing those dependencies to the object at run time, instead of compile time. 
+```
+  ┌─────────────────────────────────────────────────────┐
+  │                                                     │
+  │   ┌─────────────────────────────────────────────┐  │
+  │   │                                             │  │
+  │   │   ┌───────────────────────────────────┐    │  │
+  │   │   │                                   │    │  │
+  │   │   │   ┌───────────────────────────┐   │    │  │
+  │   │   │   │      ENTITIES / DOMAIN    │   │    │  │
+  │   │   │   │  (règles métier pures)    │   │    │  │
+  │   │   │   └───────────────────────────┘   │    │  │
+  │   │   │         USE CASES                 │    │  │
+  │   │   │  (orchestration business)         │    │  │
+  │   │   └───────────────────────────────────┘    │  │
+  │   │           INFRASTRUCTURE                   │  │
+  │   │  (base de données, APIs externes)          │  │
+  │   └─────────────────────────────────────────────┘  │
+  │                   UI / Frameworks                  │
+  │              (Angular, ASP.NET Core)               │
+  └─────────────────────────────────────────────────────┘
 
-Clean architecture takes this approach one step further - instead of fixing a broken architecture with DI, why don't we have a completely new architecture which relies on the same principles DI relies on? 
+  Règle : les dépendances ne pointent QUE vers l'intérieur.
+  Le Domain ne connaît pas Entity Framework.
+  L'Infrastructure ne connaît pas Angular.
+```
 
-So now, instead of having the Business logic layer depend on the Data access layer, let us have the dependency inverted and have the business logic in the center of the application(Core) and have the Infrastructure depend on it! 
+---
 
-This means that we will be creating a lot of Interfaces and put them in the Core(center of the application), together with the Entities and Domain Services(which will contain most of the business logic).
+## Structure du projet ASP.NET Core
 
-This provides us with two major benefits:
+```
+  backend/
+  ├── Domain/                    ← aucune dépendance externe
+  │   ├── Entities/
+  │   │   └── Product.cs
+  │   ├── Interfaces/            ← contrats (pas d'implémentation)
+  │   │   └── IProductRepository.cs
+  │   └── Services/
+  │       └── ProductDomainService.cs
+  │
+  ├── Application/               ← orchestration, use cases
+  │   ├── Commands/
+  │   │   └── CreateProductCommand.cs
+  │   ├── Queries/
+  │   │   └── GetProductsQuery.cs
+  │   └── Handlers/
+  │       └── CreateProductHandler.cs
+  │
+  ├── Infrastructure/            ← implémentations concrètes
+  │   ├── Persistence/
+  │   │   ├── AppDbContext.cs    ← Entity Framework
+  │   │   └── ProductRepository.cs  ← implémente IProductRepository
+  │   └── Services/
+  │       └── EmailService.cs
+  │
+  └── API/                       ← controllers, DI config
+      ├── Controllers/
+      │   └── ProductsController.cs
+      └── Program.cs             ← enregistrement des dépendances
+```
 
-* The Core does not depend on Infrastructure, so we can easily write unit tests(and automated unit tests) for this layer(and test the bulk of the business logic)
-* the UI layer does not depend on Infrastructure, so it is very easy to swap implementations(e.g. in the Controllers) for testing purposes
+---
 
-The following provides a simple layout of a web application organized by the principles defined in the Clean architecture:
+## Injection de dépendances — découplage total
 
-* Core project: Holds the Interfaces(for both Services and Repositories), Entities and the actual Services(which hold the business logic but rely on Interfaces and do not depend on types defined in Infrastructure), Specifications, Exceptions. Additional services which require infrastructure-related classes should also have their Interfaces here, but they will be implemented in the Infrastructure layer
-* Infrastructure project: Contains implementations related to data access, such as: Entity Framework DbContext, Data Migrations and data access code, most often classes following the Repository pattern(i.e. Repositories). Interfaces for services that require classes related to Infrastructure(files, logging etc.) should be implemented here, by the appropriate class implementations
-* UI project - Contains the Controllers, Views, ViewModels etc., all of which must not interact with Infrastructure directly, but strictly through interfaces defined in the Core layer. In practice this means that we will not have any instantiation of types defined in Infrastructure
+```csharp
+// Domain/Interfaces/IProductRepository.cs
+// Le Domain définit le contrat — sans savoir comment c'est implémenté
+public interface IProductRepository
+{
+    Task<IEnumerable<Product>> GetAllAsync();
+    Task<Product?> GetByIdAsync(int id);
+    Task AddAsync(Product product);
+}
 
-## Business logic
+// Infrastructure/Persistence/ProductRepository.cs
+// L'Infrastructure implémente — dépend d'EF Core, pas du Domain
+public class ProductRepository : IProductRepository
+{
+    private readonly AppDbContext _context;
 
-This is a sample web application for a fictitious airline. It provides the users with a way to search for flights from the desired origin airport to the desired destination airport. It will list all the available flights with their price.
+    public ProductRepository(AppDbContext context)
+    {
+        _context = context;
+    }
 
-It will also offer alternative flights from other airports in the same city where the origin/destination airports are located.
+    public async Task<IEnumerable<Product>> GetAllAsync()
+        => await _context.Products.ToListAsync();
 
-The application logs each request made to the server in a custom middleware and offers the following basic statistics for the admin users:
+    public async Task<Product?> GetByIdAsync(int id)
+        => await _context.Products.FindAsync(id);
 
-* Total number of requests processed
-* Total number of requests resulting in an OK, 4xx and 5xx responses
-* Number of requests grouped by exact response status code(e.g. 200, 201, 401, 404, 500 etc.)
-* Average response time of all requests 
-* Minimum response time of all requests
-* Maximum response time of all requests
+    public async Task AddAsync(Product product)
+    {
+        await _context.Products.AddAsync(product);
+        await _context.SaveChangesAsync();
+    }
+}
 
-## Technology stack
+// API/Program.cs — enregistrement
+builder.Services.AddScoped<IProductRepository, ProductRepository>();
+// Pour les tests : remplacer par une implémentation mock
+// builder.Services.AddScoped<IProductRepository, FakeProductRepository>();
+```
 
-* ASP.NET Core 2.1
-* Angular 5
-* Angular Material (v. 5.2.4)
-* Entity Framework Core (Code First)
-* ASP.NET Core Identity
-* JSON Web Tokens (JWT)
-* Sql Server 2017 Express
-* Swagger (via Swashbuckle)
+---
+
+## Tests unitaires — isolés sans base de données
+
+```csharp
+// Tests/Application/CreateProductHandlerTests.cs
+public class CreateProductHandlerTests
+{
+    // Mock du repository — aucune base de données nécessaire
+    private readonly Mock<IProductRepository> _repoMock;
+    private readonly CreateProductHandler _handler;
+
+    public CreateProductHandlerTests()
+    {
+        _repoMock = new Mock<IProductRepository>();
+        _handler  = new CreateProductHandler(_repoMock.Object);
+    }
+
+    [Fact]
+    public async Task Handle_ValidProduct_ShouldCallRepositoryAdd()
+    {
+        // Arrange
+        var command = new CreateProductCommand("Test Product", 99.99m);
+
+        // Act
+        await _handler.Handle(command, CancellationToken.None);
+
+        // Assert
+        _repoMock.Verify(
+            r => r.AddAsync(It.Is<Product>(p =>
+                p.Name  == "Test Product" &&
+                p.Price == 99.99m
+            )),
+            Times.Once
+        );
+    }
+
+    [Fact]
+    public async Task Handle_EmptyName_ShouldThrowValidationException()
+    {
+        var command = new CreateProductCommand("", 10m);
+
+        await Assert.ThrowsAsync<ValidationException>(
+            () => _handler.Handle(command, CancellationToken.None)
+        );
+
+        // Vérifier que le repository n'a jamais été appelé
+        _repoMock.Verify(r => r.AddAsync(It.IsAny<Product>()), Times.Never);
+    }
+}
+```
+
+---
+
+## Frontend Angular — consommation propre de l'API
+
+```typescript
+// features/products/services/product.service.ts
+@Injectable({ providedIn: 'root' })
+export class ProductService {
+  private readonly apiUrl = '/api/products';
+
+  constructor(private http: HttpClient) {}
+
+  getAll(): Observable<Product[]> {
+    return this.http.get<Product[]>(this.apiUrl);
+  }
+
+  create(product: CreateProductDto): Observable<Product> {
+    return this.http.post<Product>(this.apiUrl, product);
+  }
+}
+
+// features/products/components/product-list/product-list.component.ts
+@Component({
+  selector: 'app-product-list',
+  changeDetection: ChangeDetectionStrategy.OnPush,  // performance
+  template: `
+    <div *ngIf="products$ | async as products; else loading">
+      <app-product-card
+        *ngFor="let p of products; trackBy: trackById"
+        [product]="p">
+      </app-product-card>
+    </div>
+    <ng-template #loading><app-spinner /></ng-template>
+  `
+})
+export class ProductListComponent {
+  products$ = this.productService.getAll();
+  trackById = (_: number, p: Product) => p.id;
+  constructor(private productService: ProductService) {}
+}
+```
+
+---
+
+## Ce que j'ai appris
+
+La Clean Architecture révèle sa valeur au moment d'écrire les tests.
+Si le handler `CreateProductHandler` dépendait directement d'`AppDbContext`
+(Entity Framework), tester ce handler nécessiterait une vraie base de données
+ou un in-memory database — lent, fragile, et couplé à EF Core.
+
+Avec l'interface `IProductRepository`, on remplace l'implémentation par un mock
+en une ligne. Le test est rapide, déterministe, et valide la logique métier
+indépendamment de tout détail technique. C'est la preuve que l'architecture
+est correcte : si les tests unitaires sont faciles à écrire, les dépendances
+sont bien orientées.
+
+---
+
+*Projet réalisé dans le cadre de ma formation ingénieur — ENSET Mohammedia*
+*Par **Abderrahmane Elouafi** · [LinkedIn](https://www.linkedin.com/in/abderrahmane-elouafi-43226736b/) · [Portfolio](https://my-first-porfolio-six.vercel.app/)*
